@@ -1,0 +1,281 @@
+/***********************************************************************************************************************
+ * Copyright (c) 2026 Renesas Electronics Corporation and/or its affiliates
+ *
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Project     : PTX1K
+ * Module      : IOT_READER Demo
+ * File        : app_nfc_reader.c
+ *
+ * Description : IoT Reader demo application for PTX1xxR NFC Platform.
+ *               Thin application layer — all NFC protocol logic lives in the
+ *               NFC Reader SBB (src/rs_nfc_card_reader/).
+ **********************************************************************************************************************/
+
+/*
+ * ####################################################################################################################
+ * INCLUDES
+ * ####################################################################################################################
+ */
+#include <stdint.h>
+#include <string.h>
+#include "FreeRTOS.h"
+#include "task.h"
+#include "app_nfc_reader.h"
+#include "app_nfc_reader_log.h"
+#include "app_nfc_reader_wait_state.h"
+#include "rs_nfc_reader.h"
+
+/*
+ * ####################################################################################################################
+ * DEFINES / TYPES
+ * ####################################################################################################################
+ */
+
+/*
+ * ####################################################################################################################
+ * LED UTILITIES
+ * ####################################################################################################################
+ */
+#if defined(APP_NFC_READER_LED_EN)
+/* LED pins mapped for RA2E3 FPB */
+static const bsp_io_port_pin_t led_pins[] =
+{
+    APP_NFC_READER_LED_1,
+    APP_NFC_READER_LED_2,
+};
+
+static const uint32_t LED_COUNT = (uint32_t)(sizeof(led_pins) / sizeof(led_pins[0]));
+
+/*
+ * Drive every LED known to this module to the requested level.
+ *
+ * NOTE: `g_bsp_pin_cfg` (used by R_IOPORT_Open at boot) does not include
+ * the on-board LED pins (P02_13, P09_14), so the application must configure them as outputs
+ */
+static void app_nfc_reader_led_set_all (bsp_io_level_t level)
+{
+    for (uint32_t i = 0; i < LED_COUNT; i++)
+    {
+        (void)g_ioport.p_api->pinWrite(g_ioport.p_ctrl, led_pins[i], level);
+    }
+}
+#endif /* APP_NFC_READER_LED_EN */
+
+/*
+ * ####################################################################################################################
+ * DATA EXCHANGE (card info + raw demo exchange)
+ * ####################################################################################################################
+ */
+static void app_nfc_reader_card_event (const rs_nfc_card_result_t *result, rs_status_t status)
+{
+    if (NULL == result)
+    {
+        return;
+    }
+
+    /* All extended fields (ndef_*, data_area_size, writeable, tag_type_name)
+     * and the optional raw-exchange TX/RX frames are pre-populated by
+     * rs_nfc_reader_Read() before firing the per-card event, so the app
+     * only needs to consume `result` — no further SBB calls required. */
+    app_nfc_reader_log_print_card_info(result, status);
+
+    /* Raw protocol exchange (populated by the SBB when cfg.run_raw_exchange = true
+     * and the protocol is not ISO-DEP / UNDEFINED). */
+#if RS_NFC_BUILD_RAW_EXCHANGE
+    if (result->raw_exchange.valid)
+    {
+        APP_LOG(APP_NFC_READER_SEPARATOR_TOP);
+        APP_LOG("TX = ");
+        app_nfc_reader_log_print_buffer((uint8_t *)result->raw_exchange.tx, 0, result->raw_exchange.tx_len, 1, 0);
+
+        if (RS_OK == result->raw_exchange.status)
+        {
+            APP_LOG("RX = ");
+            app_nfc_reader_log_print_buffer((uint8_t *)result->raw_exchange.rx, 0, result->raw_exchange.rx_len, 1, 0);
+        }
+        else
+        {
+            APP_LOG("ERROR - RF-Exchange failed (status=%d)\r\n", (int)result->raw_exchange.status);
+        }
+
+        APP_LOG(APP_NFC_READER_SEPARATOR_BOT);
+    }
+#endif
+}
+
+/*
+ * ####################################################################################################################
+ * CALLBACKS
+ * ####################################################################################################################
+ */
+static void on_nfc_read_done (rs_status_t                  status,
+                              const rs_nfc_card_result_t * result,
+                              const char                 * summary,
+                              void                       * p_context)
+{
+    (void)p_context;
+
+#if defined(APP_NFC_READER_LED_EN)
+    app_nfc_reader_led_set_all(BSP_IO_LEVEL_HIGH);
+#endif
+
+    /* Informational / warning / fatal events (result == NULL) */
+    if (NULL == result)
+    {
+        if (NULL != summary)
+        {
+            APP_LOG("%s\r\n", summary);
+        }
+
+#if defined(APP_NFC_READER_LED_EN)
+        app_nfc_reader_led_set_all(BSP_IO_LEVEL_LOW);
+#endif
+        return;
+    }
+
+    APP_LOG(APP_NFC_READER_LOG_COL_BRIGHT_GREEN "\r\n\r\n%s"
+            APP_NFC_READER_LOG_COL_RESET "\r\n",
+            (NULL != summary) ? summary : "CARD DETECTED!");
+
+    app_nfc_reader_card_event(result, status);
+
+    /* Read outcome: RS_OK = card read completely. Anything else is the NDEF
+     * read result (card identity above is still valid), e.g. -13 the card
+     * carries no NDEF message, -14 too large, -15 read failed / card lost. */
+#if APP_NFC_READER_SHOW_READ_STATUS
+    if (RS_OK != status)
+    {
+        const char * txt;
+
+        switch (status)
+        {
+            case RS_ERR_NDEF_UNSUPPORTED:
+                txt = "no NDEF message";
+                break;
+            case RS_ERR_NDEF_TOO_LARGE:
+                txt = "NDEF message too large";
+                break;
+            case RS_ERR_READ_FAIL:
+                txt = "read failed (card lost?)";
+                break;
+            case RS_ERR_CRED_INVALID:
+                txt = "no valid key";
+                break;
+            case RS_ERR_CARD_UNSUPPORTED:
+                txt = "card not supported";
+                break;
+            default:
+                txt = "error";
+                break;
+        }
+
+        APP_LOG("Read status    : %d (%s)\r\n", (int) status, txt);
+    }
+#else
+    (void)status;
+#endif
+
+#if defined(APP_NFC_READER_LED_EN)
+    app_nfc_reader_led_set_all(BSP_IO_LEVEL_LOW);
+#endif
+}
+
+static void on_nfc_operation_done (rs_status_t status, void *p_context)
+{
+    (void)p_context;
+    APP_LOG("rs_nfc_reader_Read completed (status=%d)\r\n", (int)status);
+}
+
+/*
+ * ####################################################################################################################
+ * STOP EXAMPLE (placeholder)
+ * ####################################################################################################################
+ */
+/*
+ * Placeholder example showing how to request a graceful stop of a running
+ * read (blocking or non-blocking). This is intentionally NOT called anywhere
+ * in the default demo flow — it exists only to illustrate the API usage.
+ *
+ * Typical real-world triggers:
+ *   - a button/GPIO ISR that signals the app to stop scanning
+ *   - another FreeRTOS task deciding the read should end
+ *   - a timeout/watchdog handler
+ *
+ * Behaviour: rs_nfc_reader_Stop() sets the stop flag and wakes the task
+ * blocked in the discovery loop, so it exits cleanly. The operation-end
+ * callback (on_nfc_operation_done) then fires with RS_OK.
+ * Returns RS_ERR_DEPENDENCY when no operation is in flight (harmless).
+ */
+static void app_nfc_reader_stop (void)
+{
+    rs_status_t st = rs_nfc_reader_Stop();
+
+    if (RS_OK != st)
+    {
+        APP_LOG("rs_nfc_reader_Stop FAILED (status=%d)\r\n", (int)st);
+    }
+    else
+    {
+        APP_LOG("RS NFC Reader stop requested\r\n");
+    }
+}
+
+/*
+ * ####################################################################################################################
+ * APPLICATION ENTRY POINT
+ * ####################################################################################################################
+ */
+
+static void app_nfc_reader_init (void)
+{
+    rs_status_t st = RS_OK;
+
+    APP_LOG("System Initialization (NFC Reader PTX105R) ... starting\r\n");
+
+    rs_nfc_reader_cfg_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.tech_mask             = RS_NFC_TECH_ALL;
+    cfg.timeout_ms            = RS_NFC_TIMEOUT_INFINITE;
+    cfg.retry_count           = RS_NFC_RETRY_DISABLED;
+    cfg.read_ndef             = RS_NFC_NDEF_READ_ENABLED;
+    cfg.max_ndef_bytes        = RS_NFC_NDEF_MAX_BYTES;
+    cfg.run_raw_exchange      = RS_NFC_RAW_EXCHANGE_ENABLED;   /* no effect unless RS_NFC_BUILD_RAW_EXCHANGE = 1 */
+    cfg.callback              = on_nfc_operation_done;
+    cfg.p_context             = RS_NFC_CONTEXT_NONE;
+    cfg.on_card_event         = on_nfc_read_done;
+    cfg.p_card_event_context  = RS_NFC_CONTEXT_NONE;
+    cfg.validate_dependencies = RS_NFC_DEP_VALIDATION_DISABLED;
+    cfg.cfg_valid_check_en    = RS_NFC_CFG_VALIDATION_ENABLED;
+
+    /* Non-blocking read: cfg.callback is set, so rs_nfc_reader_Read() spawns
+     * a worker task and returns immediately. Pass NULL for result_out — the
+     * worker then uses its own task-local buffer. Passing the address of a
+     * local here would dangle the moment this function returns (the worker
+     * keeps writing to it), corrupting whatever reuses that stack region. */
+    st = rs_nfc_reader_Read(&cfg, NULL);
+
+    if (RS_OK != st)
+    {
+        APP_LOG("rs_nfc_reader_Read launch FAILED (status=%d)\r\n", (int) st);
+
+        /* A launch failure (e.g. RS_ERR_INTERNAL when a non-blocking read is
+         * already active) leaves the module in an undefined run state. Request
+         * a graceful stop so any in-flight discovery loop exits cleanly before
+         * we bail out. Safe to call even if nothing is running. */
+        app_nfc_reader_stop();
+    }
+    else
+    {
+        APP_LOG("RS NFC Reader launched (non-blocking)\r\n");
+    }
+}
+
+void app_nfc_reader_entry (void)
+{
+    app_nfc_reader_init();
+
+#if APP_NFC_HEARTBEAT_EXAMPLE
+    app_nfc_heartbeat_run();    /* never returns */
+#endif
+}
