@@ -1,0 +1,40 @@
+# e² studio / Eclipse build output
+Debug/
+Release/
+*_Debug/
+*_Release/
+
+# JLink logs
+*.log
+*.jlink
+
+# Eclipse workspace metadata
+.metadata/
+.settings/language.settings.xml
+
+# FSP generated files (optional — uncomment to exclude)
+# ra_gen/
+
+# CMake build output
+examples/fpb-ra2e3/build/*
+# Prebuilt Debug images shipped with the example (all other build output stays ignored)
+!examples/fpb-ra2e3/build/e2studio/
+!examples/fpb-ra2e3/build/vscode/
+!examples/fpb-ra2e3/build/*/Debug/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+ra/
+ra_cfg/
+ra_gen/
+
+bsp_linker_info.h
+.secure_*
+.api_xml
+memory_regions.lld
+fsp_gen.lld
+ra_cfg.txt
+.clangd
+.settings/language.settings.xml
