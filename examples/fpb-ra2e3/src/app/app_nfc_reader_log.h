@@ -27,8 +27,10 @@ extern "C" {
 
 /**
  * Print formatted card-info block (tag type, UID, size, NDEF) via APP_LOG.  Pure I/O — no LED or board interaction.
+ * `status` is the read outcome from the card event: a message larger than
+ * RS_NFC_NDEF_MAX_BYTES is reported as such instead of "Records : (none)".
  */
-void app_nfc_reader_log_print_card_info(const rs_nfc_card_result_t * result);
+void app_nfc_reader_log_print_card_info(const rs_nfc_card_result_t * result, rs_status_t status);
 
 /**
  * Hex/ASCII dump of `bufferLength` bytes from `buffer` (starting at

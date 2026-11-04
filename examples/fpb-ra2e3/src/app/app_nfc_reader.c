@@ -97,7 +97,7 @@ static void app_nfc_reader_led_set_all (bsp_io_level_t level)
  * DATA EXCHANGE (card info + raw demo exchange)
  * ####################################################################################################################
  */
-static void app_nfc_reader_card_event (const rs_nfc_card_result_t *result)
+static void app_nfc_reader_card_event (const rs_nfc_card_result_t *result, rs_status_t status)
 {
     if (NULL == result)
     {
@@ -108,7 +108,7 @@ static void app_nfc_reader_card_event (const rs_nfc_card_result_t *result)
      * and the optional raw-exchange TX/RX frames are pre-populated by
      * rs_nfc_reader_Read() before firing the per-card event, so the app
      * only needs to consume `result` — no further SBB calls required. */
-    app_nfc_reader_log_print_card_info(result);
+    app_nfc_reader_log_print_card_info(result, status);
 
     /* Raw protocol exchange (populated by the SBB when cfg.run_raw_exchange = true
      * and the protocol is not ISO-DEP / UNDEFINED). */
@@ -168,7 +168,7 @@ static void on_nfc_read_done (rs_status_t                  status,
             APP_NFC_READER_LOG_COL_RESET "\r\n",
             (NULL != summary) ? summary : "CARD DETECTED!");
 
-    app_nfc_reader_card_event(result);
+    app_nfc_reader_card_event(result, status);
 
     /* Read outcome: RS_OK = card read completely. Anything else is the NDEF
      * read result (card identity above is still valid), e.g. -13 the card

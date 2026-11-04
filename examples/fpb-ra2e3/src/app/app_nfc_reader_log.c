@@ -194,7 +194,7 @@ static void print_ndef_records (const rs_nfc_card_result_t * result)
  * via APP_LOG (console_io).  Pure I/O - no LED or board
  * interaction; the caller is responsible for any visual feedback (blink, etc.).
  */
-void app_nfc_reader_log_print_card_info (const rs_nfc_card_result_t * result)
+void app_nfc_reader_log_print_card_info (const rs_nfc_card_result_t * result, rs_status_t status)
 {
     const char * rf_tech;
 
@@ -301,6 +301,10 @@ void app_nfc_reader_log_print_card_info (const rs_nfc_card_result_t * result)
         /* Decode the NDEF message into individual records and print their
          * human-readable content (Text / URI / raw payload preview). */
         print_ndef_records(result);
+    }
+    else if (RS_ERR_NDEF_TOO_LARGE == status)
+    {
+        APP_LOG("Records        : (message too large, max %u bytes)\r\n", (unsigned) RS_NFC_NDEF_MAX_BYTES);
     }
     else
     {

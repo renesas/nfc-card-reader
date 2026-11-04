@@ -144,7 +144,7 @@ typedef uint32_t rs_nfc_tech_mask_t;
 #define RS_NFC_CONTEXT_NONE               (NULL)
 
 #define RS_NFC_UID_MAX_BYTES              10U
-#define RS_NFC_NDEF_MAX_BYTES             512U
+#define RS_NFC_NDEF_MAX_BYTES             1024U   /* covers every NTAG21x (888 B) and MIFARE Classic 1K (720 B) */
 /**********************************************************************************************************************
  * Card type (must precede result struct)
  **********************************************************************************************************************/
