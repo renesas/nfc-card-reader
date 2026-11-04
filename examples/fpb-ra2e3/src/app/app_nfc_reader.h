@@ -58,6 +58,14 @@ extern "C" {
 /* Enable on-board LED feedback (comment out to disable LED code entirely). */
 #define APP_NFC_READER_LED_EN
 
+/* Print a "Read status" line when a card read did not complete (no NDEF,
+ * too large, read failed ...). Off by default: when a card is lifted off the
+ * reader the last read often ends with "read failed", which is confusing as
+ * the last line a user sees. Set to 1 for diagnostics. */
+#ifndef APP_NFC_READER_SHOW_READ_STATUS
+#define APP_NFC_READER_SHOW_READ_STATUS   0
+#endif
+
 #define APP_NFC_READER_SEPARATOR_TOP "=========== DATA EXCHANGE ================\r\n"
 #define APP_NFC_READER_SEPARATOR_BOT "==========================================\r\n"
 

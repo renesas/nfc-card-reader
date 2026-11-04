@@ -112,6 +112,7 @@ static void app_nfc_reader_card_event (const rs_nfc_card_result_t *result)
 
     /* Raw protocol exchange (populated by the SBB when cfg.run_raw_exchange = true
      * and the protocol is not ISO-DEP / UNDEFINED). */
+#if RS_NFC_BUILD_RAW_EXCHANGE
     if (result->raw_exchange.valid)
     {
         APP_LOG(APP_NFC_READER_SEPARATOR_TOP);
@@ -130,6 +131,7 @@ static void app_nfc_reader_card_event (const rs_nfc_card_result_t *result)
 
         APP_LOG(APP_NFC_READER_SEPARATOR_BOT);
     }
+#endif
 }
 
 /*
@@ -162,11 +164,47 @@ static void on_nfc_read_done (rs_status_t                  status,
         return;
     }
 
-    APP_LOG(APP_NFC_READER_LOG_COL_BRIGHT_GREEN "\r\n\r\n%s" APP_NFC_READER_LOG_COL_RESET "\r\n",
-           (NULL != summary) ? summary : "CARD DETECTED!");
+    APP_LOG(APP_NFC_READER_LOG_COL_BRIGHT_GREEN "\r\n\r\n%s"
+            APP_NFC_READER_LOG_COL_RESET "\r\n",
+            (NULL != summary) ? summary : "CARD DETECTED!");
 
     app_nfc_reader_card_event(result);
+
+    /* Read outcome: RS_OK = card read completely. Anything else is the NDEF
+     * read result (card identity above is still valid), e.g. -13 the card
+     * carries no NDEF message, -14 too large, -15 read failed / card lost. */
+#if APP_NFC_READER_SHOW_READ_STATUS
+    if (RS_OK != status)
+    {
+        const char * txt;
+
+        switch (status)
+        {
+            case RS_ERR_NDEF_UNSUPPORTED:
+                txt = "no NDEF message";
+                break;
+            case RS_ERR_NDEF_TOO_LARGE:
+                txt = "NDEF message too large";
+                break;
+            case RS_ERR_READ_FAIL:
+                txt = "read failed (card lost?)";
+                break;
+            case RS_ERR_CRED_INVALID:
+                txt = "no valid key";
+                break;
+            case RS_ERR_CARD_UNSUPPORTED:
+                txt = "card not supported";
+                break;
+            default:
+                txt = "error";
+                break;
+        }
+
+        APP_LOG("Read status    : %d (%s)\r\n", (int) status, txt);
+    }
+#else
     (void)status;
+#endif
 
 #if defined(APP_NFC_READER_LED_EN)
     app_nfc_reader_led_set_all(BSP_IO_LEVEL_LOW);
@@ -232,7 +270,7 @@ static void app_nfc_reader_init (void)
     cfg.retry_count           = RS_NFC_RETRY_DISABLED;
     cfg.read_ndef             = RS_NFC_NDEF_READ_ENABLED;
     cfg.max_ndef_bytes        = RS_NFC_NDEF_MAX_BYTES;
-    cfg.run_raw_exchange      = RS_NFC_RAW_EXCHANGE_ENABLED;
+    cfg.run_raw_exchange      = RS_NFC_RAW_EXCHANGE_ENABLED;   /* no effect unless RS_NFC_BUILD_RAW_EXCHANGE = 1 */
     cfg.callback              = on_nfc_operation_done;
     cfg.p_context             = RS_NFC_CONTEXT_NONE;
     cfg.on_card_event         = on_nfc_read_done;

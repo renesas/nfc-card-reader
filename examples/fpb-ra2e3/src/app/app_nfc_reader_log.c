@@ -208,6 +208,7 @@ void app_nfc_reader_log_print_card_info (const rs_nfc_card_result_t * result)
         case RS_NFC_CARD_TYPE_ISO14443A:
         case RS_NFC_CARD_TYPE_NFC_TAG_TYPE_2:
         case RS_NFC_CARD_TYPE_NFC_TAG_TYPE_4A:
+        case RS_NFC_CARD_TYPE_MIFARE_CLASSIC:
             rf_tech = "TYPE A";
             break;
 
@@ -259,6 +260,13 @@ void app_nfc_reader_log_print_card_info (const rs_nfc_card_result_t * result)
     }
 
     APP_LOG("\r\n");
+
+    /* Type A only */
+    if ((0u != result->atqa[0]) || (0u != result->atqa[1]))
+    {
+        APP_LOG("SAK / ATQA     : %02X / %02X%02X\r\n",
+               result->sak, result->atqa[0], result->atqa[1]);
+    }
 
     /* Size / Writeable */
     if (result->data_area_size > 0u)

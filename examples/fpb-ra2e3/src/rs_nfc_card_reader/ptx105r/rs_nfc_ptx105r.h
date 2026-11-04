@@ -110,6 +110,54 @@ rs_status_t rs_ndef_read_card_info(ptxIoTRd_CardProtocol_t protocol,
                                    rs_nfc_card_result_t  * result,
                                    uint32_t                max_ndef_bytes);
 
+/** Defined in rs_ndef_read.c — locate the first NDEF Message TLV in a
+ *  T2T / MIFARE Classic TLV area. Returns one of RS_NDEF_TLV_*; *off / *len
+ *  are set for COMPLETE and PARTIAL. */
+#define RS_NDEF_TLV_NONE       0u   /* Terminator TLV or non-TLV data: no NDEF       */
+#define RS_NDEF_TLV_COMPLETE   1u   /* NDEF TLV fully inside the area                */
+#define RS_NDEF_TLV_PARTIAL    2u   /* NDEF TLV starts but runs past the area        */
+#define RS_NDEF_TLV_MORE       3u   /* area ended before any NDEF / Terminator TLV   */
+uint8_t rs_ndef_tlv_find(const uint8_t * a, uint32_t got, uint32_t * off, uint32_t * len);
+
+/** Defined in rs_ndef_read.c — walk a T2T/MIFARE-Classic style TLV area and
+ *  copy the first NDEF Message TLV into result->ndef_data (area may alias
+ *  result->ndef_data). */
+rs_status_t rs_ndef_parse_tlv_area(const uint8_t        * area,
+                                   uint32_t               got,
+                                   rs_nfc_card_result_t * res,
+                                   uint32_t               ndef_cap);
+
+/**********************************************************************************************************************
+ * MIFARE Classic support (Crypto1 in software over the PTX raw bit-exchange mode)
+ **********************************************************************************************************************/
+#ifndef RS_NFC_MFC_ENABLE
+#define RS_NFC_MFC_ENABLE   1
+#endif
+
+/* Optional project key tried before the standard keys, e.g.
+ * #define RS_NFC_MFC_USER_KEY { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 } */
+
+/** SAK (SEL_RES) of the active Type-A card, 0 if none. */
+uint8_t rs_nfc_ptx_get_sak(void);
+/** ATQA (SENS_RES, 2 bytes as received) of the active Type-A card. */
+void rs_nfc_ptx_get_atqa(uint8_t atqa[2]);
+/** True when the active card is a MIFARE Classic (SAK 0x08/0x09/0x18/0x88...). */
+bool rs_nfc_ptx_is_mfc(void);
+/** Enable/disable raw bit-exchange mode (no HW parity/CRC). */
+rs_status_t rs_nfc_ptx_bits_mode(bool enable);
+/** Raw exchange: one parity byte (bit 0) per payload byte, in both directions. */
+rs_status_t rs_nfc_ptx_bits_exchange(const uint8_t * tx,
+                                     const uint8_t * tx_par,
+                                     uint32_t        tx_len,
+                                     uint8_t       * rx,
+                                     uint8_t       * rx_par,
+                                     uint32_t      * rx_len,
+                                     uint32_t      * rx_bits);
+
+/** Defined in rs_mfc_read.c */
+rs_status_t rs_mfc_read_ndef(rs_nfc_card_result_t * res, uint32_t ndef_cap);
+rs_status_t rs_mfc_get_dump(uint8_t * tx, uint32_t * tx_len, uint8_t * rx, uint32_t * rx_len);
+
 #ifdef __cplusplus
 }
 #endif

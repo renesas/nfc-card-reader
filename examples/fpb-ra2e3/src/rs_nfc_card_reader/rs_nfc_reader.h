@@ -122,6 +122,14 @@ typedef uint32_t rs_nfc_tech_mask_t;
 #define RS_NFC_NDEF_READ_ENABLED          (true)
 #define RS_NFC_NDEF_READ_DISABLED         (false)
 
+/* Build switch for the raw demo exchange ("DATA EXCHANGE" TX/RX dump after
+ * each card). 0 (default) compiles it out: cfg.run_raw_exchange is then
+ * ignored and result->raw_exchange.valid stays false. Same switch as in the
+ * NFC Card Writer project. Saves ~0.5 KB flash and ~0.65 KB RAM. */
+#ifndef RS_NFC_BUILD_RAW_EXCHANGE
+#define RS_NFC_BUILD_RAW_EXCHANGE         0
+#endif
+
 #define RS_NFC_RAW_EXCHANGE_ENABLED       (true)
 #define RS_NFC_RAW_EXCHANGE_DISABLED      (false)
 
@@ -151,6 +159,7 @@ typedef enum e_rs_nfc_card_type {
     RS_NFC_CARD_TYPE_NFC_TAG_TYPE_4A,
     RS_NFC_CARD_TYPE_NFC_TAG_TYPE_4B,
     RS_NFC_CARD_TYPE_NFC_TAG_TYPE_5,
+    RS_NFC_CARD_TYPE_MIFARE_CLASSIC,   /* ISO14443-3A + Crypto1 (SAK 0x08/0x18/0x09...) */
 } rs_nfc_card_type_t;
 
 
@@ -189,6 +198,8 @@ typedef struct st_rs_nfc_raw_exchange {
     ptxIoTRd_CardProtocol_t  protocol;     /* active RF protocol */
     uint8_t uid[RS_NFC_UID_MAX_BYTES];
     uint8_t uid_len;
+    uint8_t sak;                           /* Type-A SEL_RES (0 if not Type A) */
+    uint8_t atqa[2];                       /* Type-A SENS_RES as received      */
     bool ndef_present;
     uint8_t ndef_data[RS_NFC_NDEF_MAX_BYTES];
     uint16_t ndef_len;
