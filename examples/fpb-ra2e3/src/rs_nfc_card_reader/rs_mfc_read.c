@@ -661,6 +661,17 @@ rs_status_t rs_mfc_read_ndef (rs_nfc_card_result_t * res, uint32_t ndef_cap)
         return (RS_OK == st) ? RS_ERR_NDEF_UNSUPPORTED : st;
     }
 
+    /* All sectors read, but the NDEF TLV continues past the last sector read:
+     * report it as too large instead of returning a truncated message. Not a
+     * read failure, so no silent retries for a condition that cannot change. */
+    uint32_t off;
+    uint32_t len;
+
+    if (RS_NDEF_TLV_PARTIAL == rs_ndef_tlv_find(res->ndef_data, got, &off, &len))
+    {
+        return RS_ERR_NDEF_TOO_LARGE;
+    }
+
     return rs_ndef_parse_tlv_area(res->ndef_data, got, res, ndef_cap);
 }
 
