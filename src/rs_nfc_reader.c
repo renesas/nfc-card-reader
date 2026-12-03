@@ -31,6 +31,23 @@
 #define DEFAULT_RETRY_COUNT      0U
 #define SUMMARY_BUF_SIZE         128U
 
+/* Liveness check for the infinite event loop: if no card was activated for
+ * this long and the reader no longer reports a running discovery, restart
+ * discovery (and re-initialise the reader if that fails). Prevents the loop
+ * from blocking forever on an IRQ that will never come. */
+#define LIVENESS_CHECK_MS        5000U
+
+/* Silent re-discoveries of a MIFARE Classic whose read pass failed (wrong
+ * key -> next key, or card still at the edge of the field) before the
+ * failure is reported. Each pass costs one field reset + poll (~0.1 s). */
+#define MFC_EDGE_RETRIES         10U
+
+/* Pause before each silent retry. After an RF error the PTX SDK can keep
+ * failing the next raw exchanges (internal error) until some time has
+ * passed - a reported event (console output) always cleared it. */
+#define MFC_RETRY_DELAY_MS       50U
+
+
 /* IRQ-only wait: the task blocks until the reader IRQ fires, Stop() sends
  * a task notification, or the caller-supplied timeout_ms expires. No
  * periodic host-side wake is used; the system-state / RF-warning
@@ -38,7 +55,7 @@
  * events. */
 
 /* Async worker task configuration (static allocation — no heap) Do not reduce below 4096. */
-#define ASYNC_TASK_STACK_WORDS   (4096U / sizeof(StackType_t))
+#define ASYNC_TASK_STACK_WORDS   (5120U / sizeof(StackType_t))   /* +1 KB: MIFARE Classic CLT receive path */
 #define ASYNC_TASK_PRIORITY      1U
 #define ASYNC_TASK_NAME          "RS_NFC"
 
@@ -51,10 +68,12 @@
  * (largest = T5T READ_SINGLE_BLOCK = 11 bytes TX; RX capped by HAL).
  * Only one Read() runs at a time (async re-entrancy is guarded by
  * g_async_ctx.active), so a single set of static buffers is safe. */
+#if RS_NFC_BUILD_RAW_EXCHANGE
 #define RAW_TX_BUF_SIZE  280U
 #define RAW_RX_BUF_SIZE  300U
 static uint8_t g_raw_tx_buf[RAW_TX_BUF_SIZE];
 static uint8_t g_raw_rx_buf[RAW_RX_BUF_SIZE];
+#endif
 
 /***********************************************************************************************************************
  * Per-call orchestrator state
@@ -106,6 +125,7 @@ static rs_status_t run_event_loop(const rs_nfc_reader_cfg_t * cfg,
 
 /* Internal helpers (previously public API — now module-private). */
 static rs_status_t rs_nfc_reader_validate(const rs_nfc_reader_cfg_t * cfg);
+#if RS_NFC_BUILD_RAW_EXCHANGE
 static rs_status_t rs_nfc_reader_raw_exchange(ptxIoTRd_CardProtocol_t protocol,
                                               const uint8_t     * uid,
                                               uint8_t             uid_len,
@@ -113,6 +133,7 @@ static rs_status_t rs_nfc_reader_raw_exchange(ptxIoTRd_CardProtocol_t protocol,
                                               uint32_t          * tx_len,
                                               uint8_t           * rx,
                                               uint32_t          * rx_len);
+#endif
 
 /* Module-private helpers (no external linkage). */
 static rs_status_t rs_nfc_reader_detect_wait(uint32_t               timeout_ms,
@@ -229,6 +250,8 @@ static rs_status_t rs_nfc_reader_try_once (const void * cfg_raw, void * result_r
         res->protocol  = card_info.protocol;
         (void)memcpy(res->uid, card_info.uid, card_info.uid_len);
         res->uid_len      = card_info.uid_len;
+        res->sak          = rs_nfc_ptx_get_sak();
+        rs_nfc_ptx_get_atqa(res->atqa);
         res->ndef_present = false;
         res->ndef_len     = 0;
         res->rssi_dbm     = 0;
@@ -321,6 +344,9 @@ static rs_status_t run_event_loop (const rs_nfc_reader_cfg_t * cfg,
     uint8_t sys_state;
     uint8_t last_rf_err;
     uint8_t activate_failures = 0U;
+#if RS_NFC_MFC_ENABLE
+    uint8_t mfc_edge_retries  = 0U;
+#endif
 
     while (loop_forever || (elapsed_ms < cfg->timeout_ms))
     {
@@ -361,7 +387,7 @@ static rs_status_t run_event_loop (const rs_nfc_reader_cfg_t * cfg,
                  * fires, Stop() sends a task notification, or the full
                  * remaining timeout expires. No periodic host wake. */
                 uint32_t wait_ms = loop_forever
-                                    ? UINT32_MAX
+                                    ? LIVENESS_CHECK_MS
                                     : (cfg->timeout_ms - elapsed_ms);
 
                 rs_nfc_ptx_disc_status_t disc = RS_NFC_DISC_NO_CARD;
@@ -376,6 +402,14 @@ static rs_status_t run_event_loop (const rs_nfc_reader_cfg_t * cfg,
                     (RS_NFC_DISC_DONE        == disc))
                 {
                     state = LOOP_DATA_EVENT;
+                }
+                else if (loop_forever && (RS_NFC_DISC_RUNNING != disc) && !g_stop_requested)
+                {
+                    state = LOOP_DEACTIVATE;   /* discovery not running: restart it */
+                }
+                else
+                {
+                    /* still polling: keep waiting */
                 }
 
                 if (!loop_forever)
@@ -400,6 +434,8 @@ static rs_status_t run_event_loop (const rs_nfc_reader_cfg_t * cfg,
                     res->protocol  = info.protocol;
                     (void)memcpy(res->uid, info.uid, info.uid_len);
                     res->uid_len = info.uid_len;
+                    res->sak     = rs_nfc_ptx_get_sak();
+                    rs_nfc_ptx_get_atqa(res->atqa);
 
                     /* Optionally read NDEF (richer read via
                      * rs_ndef_read_card_info, which also populates
@@ -414,10 +450,31 @@ static rs_status_t run_event_loop (const rs_nfc_reader_cfg_t * cfg,
                         ndef_st = rs_ndef_read_card_info(res->protocol, res, (uint32_t) cfg->max_ndef_bytes);
                     }
 
+#if RS_NFC_MFC_ENABLE
+                    /* MIFARE Classic pass failed (wrong key -> next key is
+                     * tried on the next pass, or card at the edge of the field
+                     * with too little energy for Crypto1). Do not report it:
+                     * restart discovery (field reset) and read again. Reported
+                     * after MFC_EDGE_RETRIES consecutive failed passes. */
+                    if ((RS_NFC_CARD_TYPE_MIFARE_CLASSIC == res->card_type) &&
+                        (RS_ERR_READ_FAIL == ndef_st) &&
+                        (mfc_edge_retries < MFC_EDGE_RETRIES))
+                    {
+                        mfc_edge_retries++;
+                        RS_LOG("MFC retry %u", (unsigned) mfc_edge_retries);
+                        rs_nfc_ptx_sleep(MFC_RETRY_DELAY_MS);
+                        state = LOOP_DEACTIVATE;
+                        break;
+                    }
+
+                    mfc_edge_retries = 0U;
+#endif
+
                     /* Optional raw demo exchange — result exposed to app
                      * via res->raw_exchange so the app does not need to call
                      * rs_nfc_reader_raw_exchange itself. Prior memset() has
                      * already zero-initialised res->raw_exchange. */
+#if RS_NFC_BUILD_RAW_EXCHANGE
                     if (cfg->run_raw_exchange &&
                         (Prot_ISODEP    != res->protocol) &&
                         (Prot_Undefined != res->protocol))
@@ -436,6 +493,7 @@ static rs_status_t run_event_loop (const rs_nfc_reader_cfg_t * cfg,
                         res->raw_exchange.rx     = g_raw_rx_buf;
                         res->raw_exchange.rx_len = (RS_OK == rst) ? rx_len : 0u;
                     }
+#endif
 
                     /* Build summary string and fire per-card event */
                     (void)rs_nfc_reader_card_summary_build(res, summary, sizeof(summary));
@@ -468,7 +526,18 @@ static rs_status_t run_event_loop (const rs_nfc_reader_cfg_t * cfg,
 
             case LOOP_DEACTIVATE:
             {
-                (void)rs_nfc_ptx_deactivate();    /* restart discovery */
+                /* restart discovery; if the reader refuses, re-initialise it */
+                if (RS_OK != rs_nfc_ptx_deactivate())
+                {
+                    (void)rs_nfc_ptx_close();
+
+                    if ((RS_OK != rs_nfc_ptx_open()) ||
+                        (RS_OK != rs_nfc_ptx_start_discovery()))
+                    {
+                        rs_nfc_ptx_sleep(100U);   /* try again on next pass */
+                    }
+                }
+
                 state = LOOP_WAIT_FOR_ACTIVATION;
                 break;
             }
@@ -820,6 +889,8 @@ static const char * card_type_name (rs_nfc_card_type_t t)
             return "NFC-T4B";
         case RS_NFC_CARD_TYPE_NFC_TAG_TYPE_5:
             return "NFC-T5T";
+        case RS_NFC_CARD_TYPE_MIFARE_CLASSIC:
+            return "MIFARE-Classic";
         default:
             return "Unknown";
     }
@@ -873,8 +944,9 @@ static uint32_t rs_nfc_reader_card_summary_build (const rs_nfc_card_result_t * r
 }
 
 /***********************************************************************************************************************
- * Raw exchange
+ * Raw exchange (demo, compiled only with RS_NFC_BUILD_RAW_EXCHANGE)
  **********************************************************************************************************************/
+#if RS_NFC_BUILD_RAW_EXCHANGE
 
 static rs_status_t rs_nfc_reader_raw_exchange (ptxIoTRd_CardProtocol_t protocol,
                                                const uint8_t     * uid,
@@ -898,6 +970,16 @@ static rs_status_t rs_nfc_reader_raw_exchange (ptxIoTRd_CardProtocol_t protocol,
             tx[0] = 0x30u;
             tx[1] = 0x00u;
             frame_len = 2u;
+
+#if RS_NFC_MFC_ENABLE
+            /* MIFARE Classic: a plain READ would be rejected (Crypto1 needed).
+             * Report the manufacturer block already read (authenticated)
+             * by rs_mfc_read_ndef() instead. */
+            if (rs_nfc_ptx_is_mfc())
+            {
+                return rs_mfc_get_dump(tx, tx_len, rx, rx_len);
+            }
+#endif
             break;
         }
 
@@ -963,3 +1045,4 @@ static rs_status_t rs_nfc_reader_raw_exchange (ptxIoTRd_CardProtocol_t protocol,
 
     return rs_nfc_ptx_data_exchange(tx, frame_len, rx, rx_len);
 }
+#endif /* RS_NFC_BUILD_RAW_EXCHANGE */
